@@ -125,6 +125,27 @@ Each tool has its own page at `/tools/<slug>` and its own doc at
 
 ## Deployment
 
-This project is designed for DigitalOcean (App Platform or Droplets +
-Spaces). See `docs/adr/0002-digitalocean-deployment.md` for the full
-topology and `docs/deploy/digitalocean.md` for the runbook.
+Two supported topologies on DigitalOcean. See
+`docs/adr/0002-digitalocean-deployment.md` for the rationale.
+
+### Single-Droplet (current default — test/staging)
+
+Everything on one Droplet via `docker compose`. Caddy auto-provisions
+TLS for `pdf.celixra.com` and `s3.pdf.celixra.com`.
+
+```bash
+# On a fresh Ubuntu 22.04 Droplet, as root:
+curl -fsSL https://raw.githubusercontent.com/DAuZiKhan/PDF-editors/main/infra/scripts/bootstrap-droplet.sh -o bootstrap.sh
+bash bootstrap.sh
+```
+
+The script installs Docker, clones the repo, generates secrets, sets up
+UFW + a systemd unit, and brings the stack up. Recommended droplet:
+**s-4vcpu-8gb** ($48/mo). Files: `infra/docker/docker-compose.prod.yml`,
+`infra/Caddyfile`, `.env.production.example`.
+
+### Multi-component (eventual production)
+
+App Platform for web, Droplet for worker, Managed Postgres + Redis, DO
+Spaces for storage. See `docs/deploy/digitalocean.md` for the runbook
+and migration path from single-Droplet.

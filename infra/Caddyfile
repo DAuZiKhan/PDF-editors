@@ -1,0 +1,82 @@
+# PDForge — Caddy reverse proxy.
+#
+# Caddy auto-provisions Let's Encrypt certs for any domain block whose
+# hostname resolves to this host. Make sure A/AAAA records for both
+# domains point at the Droplet BEFORE starting the stack — otherwise
+# the ACME challenge will fail and you'll be rate-limited.
+
+{
+	# Staging endpoint — uncomment while iterating to avoid Let's Encrypt
+	# rate limits, then comment back out for real certs.
+	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+	email   admin@celixra.com
+}
+
+# --- Web app -----------------------------------------------------------------
+pdf.celixra.com {
+	encode zstd gzip
+
+	# Slightly higher than free-tier upload cap (25 MB) so the proxy never
+	# truncates legit Pro uploads (200 MB).
+	request_body {
+		max_size 220MB
+	}
+
+	# Block known scanner paths.
+	@blocked path /.env /.git/* /wp-admin/* /phpmyadmin/*
+	respond @blocked 404
+
+	reverse_proxy web:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+# --- S3-compatible storage (MinIO) -------------------------------------------
+# Browsers PUT directly to s3.pdf.celixra.com via presigned URLs. Caddy
+# strips TLS and forwards to MinIO inside the docker network.
+s3.pdf.celixra.com {
+	encode zstd gzip
+
+	request_body {
+		max_size 220MB
+	}
+
+	# CORS — required so browsers can PUT files via presigned URLs from
+	# the web origin.
+	@cors_preflight method OPTIONS
+	header @cors_preflight {
+		Access-Control-Allow-Origin  "https://pdf.celixra.com"
+		Access-Control-Allow-Methods "GET, PUT, HEAD, POST"
+		Access-Control-Allow-Headers "Authorization, Content-Type, Content-Length, x-amz-content-sha256, x-amz-date, x-amz-security-token, x-amz-user-agent"
+		Access-Control-Max-Age       "3000"
+	}
+	respond @cors_preflight 204
+
+	header {
+		Access-Control-Allow-Origin  "https://pdf.celixra.com"
+		Access-Control-Expose-Headers "ETag, x-amz-request-id, x-amz-version-id"
+	}
+
+	reverse_proxy minio:9000 {
+		# MinIO is finicky about Host headers when generating presigned URLs.
+		header_up Host {host}
+	}
+}
+
+# --- Raw IP / unknown host fallback ------------------------------------------
+# Anyone hitting the Droplet IP directly gets bounced to the canonical
+# domain. Also handles the HTTP→HTTPS upgrade for clients that arrive on :80
+# without SNI.
+:80 {
+	redir https://pdf.celixra.com{uri} permanent
+}
+
+# Catch-all for unrecognized HTTPS Host headers (raw IP w/ self-signed,
+# stray subdomains, etc). Returns a clean 421 — clients should retry with
+# the correct hostname.
+:443 {
+	tls internal
+	respond "Use https://pdf.celixra.com" 421
+}

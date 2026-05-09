@@ -1,0 +1,206 @@
+# PDForge — single-host production / staging stack.
+#
+# All services run on one Droplet. Caddy terminates TLS, MinIO provides
+# S3-compatible storage. Use this for testing, staging, or low-traffic prod.
+# When traffic justifies it, migrate to ADR-0002's App Platform topology
+# (managed Postgres, managed Redis, DO Spaces).
+#
+# Recommended host: DigitalOcean s-4vcpu-8gb Droplet ($48/mo).
+# Will run on s-2vcpu-4gb but the worker can OOM during Office conversions.
+#
+# Run:
+#   cd /opt/pdforge
+#   docker compose -f infra/docker/docker-compose.prod.yml up -d
+#
+# All state lives in named volumes — `down` does NOT delete user data.
+# `down -v` will. Don't run -v on this host unless you mean it.
+
+name: pdforge
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    <<: *restart
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ../Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - minio
+    networks: [public, internal]
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  web:
+    build:
+      context: ../..
+      dockerfile: infra/docker/web.Dockerfile
+    image: pdforge/web:local
+    <<: *restart
+    env_file:
+      - ../../.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://pdforge:${POSTGRES_PASSWORD}@postgres:5432/pdforge
+      REDIS_URL: redis://redis:6379
+      # NOTE: do NOT override S3_ENDPOINT here. The web tier signs presigned
+      # URLs that the browser must be able to PUT to — those need the public
+      # URL (s3.pdf.celixra.com), which env_file sets. Overriding to the
+      # internal docker hostname would generate URLs the browser can't reach.
+    expose:
+      - "3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks: [internal]
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: infra/docker/worker.Dockerfile
+    image: pdforge/worker:local
+    <<: *restart
+    env_file:
+      - ../../.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://pdforge:${POSTGRES_PASSWORD}@postgres:5432/pdforge
+      REDIS_URL: redis://redis:6379
+      # Worker reads/writes objects directly inside the docker network — no
+      # need to round-trip through Caddy and TLS.
+      S3_ENDPOINT: http://minio:9000
+      S3_FORCE_PATH_STYLE: "true"
+      WORKER_TMP_DIR: /tmp/pdforge
+    volumes:
+      - worker_tmp:/tmp/pdforge
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks: [internal]
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+
+  postgres:
+    image: postgres:16-alpine
+    <<: *restart
+    environment:
+      POSTGRES_USER: pdforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: pdforge
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks: [internal]
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  redis:
+    image: redis:7-alpine
+    <<: *restart
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [internal]
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  minio:
+    image: minio/minio:latest
+    <<: *restart
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+      # Tell MinIO its public URL so presigned URLs are signed against the
+      # public hostname (browsers hit Caddy → MinIO over TLS).
+      MINIO_SERVER_URL: ${S3_PUBLIC_URL}
+      MINIO_BROWSER_REDIRECT_URL: ${S3_PUBLIC_URL}
+    volumes:
+      - minio_data:/data
+    expose:
+      - "9000"
+      - "9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [internal]
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # One-shot bucket bootstrap. Creates the bucket if missing and applies a
+  # 1-day expiry rule on `inputs/` and `outputs/`.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: |
+      /bin/sh -c "
+      set -e
+      mc alias set local http://minio:9000 ${S3_ACCESS_KEY} ${S3_SECRET_KEY}
+      mc mb -p local/${S3_BUCKET} || true
+      mc anonymous set none local/${S3_BUCKET}
+      cat > /tmp/lifecycle.json <<'EOF'
+      {
+        \"Rules\": [
+          {\"ID\":\"expire-inputs\",\"Status\":\"Enabled\",\"Filter\":{\"Prefix\":\"inputs/\"},\"Expiration\":{\"Days\":1}},
+          {\"ID\":\"expire-outputs\",\"Status\":\"Enabled\",\"Filter\":{\"Prefix\":\"outputs/\"},\"Expiration\":{\"Days\":1}}
+        ]
+      }
+      EOF
+      mc ilm import local/${S3_BUCKET} < /tmp/lifecycle.json || true
+      echo 'minio bucket ready'
+      "
+    networks: [internal]
+    restart: "no"
+
+networks:
+  public:
+  internal:
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  caddy_data:
+  caddy_config:
+  worker_tmp:
