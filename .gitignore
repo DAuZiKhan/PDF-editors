@@ -1,0 +1,25 @@
+node_modules
+dist
+build
+.next
+.turbo
+out
+coverage
+
+.env
+.env.local
+.env.*.local
+
+*.log
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+tmp
+*.tsbuildinfo
+
+# Local fixture outputs
+fixtures/output
+test-results
+playwright-report
