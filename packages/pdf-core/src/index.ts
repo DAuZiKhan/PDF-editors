@@ -1,0 +1,34 @@
+export * from './validate';
+export * from './info';
+export * from './exec';
+export * from './raster';
+
+export { mergePdfs } from './tools/merge';
+export { splitPdf } from './tools/split';
+export { removePages, extractPages, rotatePdf, organizePdf } from './tools/pages';
+export { jpgToPdf } from './tools/jpg-to-pdf';
+export { addPageNumbers } from './tools/page-numbers';
+export { watermarkPdf } from './tools/watermark';
+export { compressPdf } from './tools/compress';
+export { protectPdf, unlockPdf } from './tools/protect';
+export { repairPdf } from './tools/repair';
+export { pdfToJpg } from './tools/pdf-to-jpg';
+export { officeToPdf, pdfToOffice } from './tools/office';
+export { pdfToPdfA } from './tools/pdfa';
+export { ocrPdf } from './tools/ocr';
+export { htmlToPdf } from './tools/html-to-pdf';
+export { applyAnnotations, applySignatures } from './tools/edit';
+
+export type { MergeInput } from './tools/merge';
+export type { SplitOptions, SplitOutput } from './tools/split';
+export type { RotateAngle, OrganizeOp } from './tools/pages';
+export type { JpgToPdfOptions, JpgToPdfInput } from './tools/jpg-to-pdf';
+export type { Position, PageNumbersOptions } from './tools/page-numbers';
+export type { WatermarkOptions } from './tools/watermark';
+export type { CompressPreset, CompressOptions, CompressResult } from './tools/compress';
+export type { ProtectOptions, UnlockOptions } from './tools/protect';
+export type { PdfToJpgOptions, PdfToJpgResult } from './tools/pdf-to-jpg';
+export type { PdfaProfile } from './tools/pdfa';
+export type { OcrOptions } from './tools/ocr';
+export type { HtmlToPdfInput } from './tools/html-to-pdf';
+export type { Annotation, SignaturePlacement } from './tools/edit';
